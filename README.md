@@ -7,7 +7,9 @@ Spring Boot 4, Java 21. No database: a job is a json file, the queue is a direct
 
 ## How it works
 
-One worker, one job at a time, so the whole disk budget goes to the job in flight.
+At most two workers run at once. Each worker reserves temporary disk space before
+starting; if the host cannot preserve the configured free-space floor, jobs wait in
+the queue instead of competing for the last bytes.
 A job is taken through a ladder of heights (1080 → 720 → 480 → 360 from the chosen
 one down): some sites do not tell the size before the download, and stepping down
 is simpler than guessing. While yt-dlp runs, a guard watches the size on disk,
@@ -16,16 +18,19 @@ When YouTube asks to prove it is not talking to a bot, the job is retried throug
 the android client and that client is used for the next half an hour.
 
 A post without a video falls back to its pictures. A playlist is downloaded item
-by item and zipped on the way out, never on disk. A finished file waits to be
-saved for `DELTA_RESULT_TTL` and is removed earlier if the budget is needed.
+by item and zipped on the way out, never on disk. A public finished file is copied
+to the `delta/results/` S3 prefix (up to its independent 10 GiB quota) and waits
+there for `DELTA_RESULT_TTL`; HTTP downloads stream from S3 and support byte ranges.
+If S3 is unavailable or full, the result stays on local disk and remains subject to
+the local budget. Telegram results stay local for the Bot API server.
 
 ## Who can do what
 
 | | public | bot (`X-Delta-Token`) |
 |---|---|---|
-| at once | 1 per IP | 3 per user |
+| at once | 2 per IP | 3 per user |
 | per hour | 6 per IP | — |
-| file | 512 MiB | 1.9 GB |
+| file | 1 GiB | 1.9 GB |
 | playlists | off by default | no |
 
 Links to addresses instead of sites, to private networks and anything that is not
@@ -77,6 +82,9 @@ over its artwork, and an album also comes as one collage.
 | `DELTA_ROOT` | `./data` (`/data` in the image) | jobs, work |
 | `DELTA_OUT` | `$DELTA_ROOT/out` | finished files; what the Bot API server mounts |
 | `DELTA_BUDGET_BYTES` | 5 GiB | work + out together |
+| `DELTA_DISK_MIN_FREE_BYTES` | 1 GiB | host free-space floor before starting a job |
+| `DELTA_S3_ENABLED`, `DELTA_S3_ENDPOINT`, `DELTA_S3_REGION`, `DELTA_S3_BUCKET` | disabled | S3-compatible result storage |
+| `DELTA_S3_MAX_BYTES` | 10 GiB | Delta's quota under `delta/results/` |
 | `DELTA_RESULT_TTL` | `30m` | |
 | `DELTA_BOT_TOKEN` | empty, bot API off | |
 | `DELTA_AUTH_JWKS_URI`, `DELTA_AUTH_ISSUER` | pathos-auth on localhost | |

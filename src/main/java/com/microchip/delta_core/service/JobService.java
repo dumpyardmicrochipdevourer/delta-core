@@ -29,13 +29,15 @@ public class JobService {
     private final DeltaProperties properties;
     private final JobStore store;
     private final StoragePaths paths;
+    private final S3ResultStore objects;
     private final SecureRandom random = new SecureRandom();
     private final Map<String, Deque<Instant>> recent = new ConcurrentHashMap<>();
 
-    public JobService(DeltaProperties properties, JobStore store, StoragePaths paths) {
+    public JobService(DeltaProperties properties, JobStore store, StoragePaths paths, S3ResultStore objects) {
         this.properties = properties;
         this.store = store;
         this.paths = paths;
+        this.objects = objects;
     }
 
     public Tier tier(Owner owner) {
@@ -112,18 +114,19 @@ public class JobService {
     }
 
     public void release(Job job) {
+        objects.delete(job.getResult());
         Dirs.delete(paths.out().resolve(job.getId()));
         job.dropFiles(JobState.RELEASED);
         store.save(job);
     }
 
-    public Path file(Job job) {
+    public String file(Job job) {
         if (job.getState() != JobState.DONE || job.getResult() == null) {
             throw new Refusal(404, "not_found", "файл уже удалён");
         }
         job.countDownload();
         store.save(job);
-        return Path.of(job.getResult().file());
+        return job.getResult().file();
     }
 
     public Duration resultTtl(Owner owner) {

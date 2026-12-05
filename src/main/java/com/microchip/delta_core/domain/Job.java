@@ -107,6 +107,7 @@ public class Job {
 
     public void setState(JobState state) { this.state = state; }
     public void setMeta(Meta meta) { this.meta = meta; }
+    public void setResult(Result result) { this.result = result; }
     public void setProgress(Progress progress) { this.progress = progress; }
     public void requestCancel() { this.cancelRequested = true; }
     public void countDownload() { this.downloads++; }

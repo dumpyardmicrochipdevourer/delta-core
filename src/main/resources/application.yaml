@@ -16,13 +16,14 @@ delta:
   out: ${DELTA_OUT:${DELTA_ROOT:./data}/out}
   # work + out together; nothing new starts above it, 5gb
   budget-bytes: ${DELTA_BUDGET_BYTES:5368709120}
+  disk-min-free-bytes: ${DELTA_DISK_MIN_FREE_BYTES:1073741824}
   # how long a finished file waits to be saved
   result-ttl: ${DELTA_RESULT_TTL:30m}
   job-timeout: ${DELTA_JOB_TIMEOUT:90m}
   max-queue: ${DELTA_MAX_QUEUE:40}
   anon:
-    max-file-bytes: ${DELTA_ANON_MAX_FILE_BYTES:536870912}
-    max-active: ${DELTA_ANON_MAX_ACTIVE:1}
+    max-file-bytes: ${DELTA_ANON_MAX_FILE_BYTES:1073741824}
+    max-active: ${DELTA_ANON_MAX_ACTIVE:2}
     per-hour: ${DELTA_ANON_PER_HOUR:6}
     playlist-items: ${DELTA_ANON_PLAYLIST_ITEMS:0}
   bot:
@@ -31,6 +32,12 @@ delta:
     max-file-bytes: ${DELTA_BOT_MAX_FILE_BYTES:1900000000}
     max-active: ${DELTA_BOT_MAX_ACTIVE:3}
     result-ttl: ${DELTA_BOT_RESULT_TTL:150m}
+  s3:
+    enabled: ${DELTA_S3_ENABLED:false}
+    endpoint: ${DELTA_S3_ENDPOINT:}
+    region: ${DELTA_S3_REGION:us-east-1}
+    bucket: ${DELTA_S3_BUCKET:}
+    max-bytes: ${DELTA_S3_MAX_BYTES:10737418240}
   tools:
     yt-dlp: ${DELTA_YT_DLP:yt-dlp}
     gallery-dl: ${DELTA_GALLERY_DL:gallery-dl}

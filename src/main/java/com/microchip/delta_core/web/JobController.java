@@ -20,6 +20,7 @@ import java.util.zip.Deflater;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 import org.springframework.core.io.FileSystemResource;
+import org.springframework.core.io.ByteArrayResource;
 import org.springframework.core.io.support.ResourceRegion;
 import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
@@ -30,6 +31,8 @@ import org.springframework.http.MediaTypeFactory;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody;
+import com.microchip.delta_core.service.S3ResultStore;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -57,11 +60,13 @@ public class JobController {
     private final JobService jobs;
     private final ProbeService probes;
     private final Owners owners;
+    private final S3ResultStore objects;
 
-    public JobController(JobService jobs, ProbeService probes, Owners owners) {
+    public JobController(JobService jobs, ProbeService probes, Owners owners, S3ResultStore objects) {
         this.jobs = jobs;
         this.probes = probes;
         this.owners = owners;
+        this.objects = objects;
     }
 
     @GetMapping("/limits")
@@ -96,11 +101,11 @@ public class JobController {
     }
 
     @GetMapping("/jobs/{id}/file")
-    public ResponseEntity<ResourceRegion> file(@PathVariable String id,
+    public ResponseEntity<?> file(@PathVariable String id,
             @RequestHeader(value = HttpHeaders.RANGE, required = false) String range,
             HttpServletResponse response) throws IOException {
         Job job = jobs.get(id);
-        Path file = jobs.file(job);
+        String fileRef = jobs.file(job);
         Job.Result result = job.getResult();
         String disposition = ContentDisposition.attachment().filename(result.fileName(), StandardCharsets.UTF_8)
                 .build().toString();
@@ -121,6 +126,40 @@ public class JobController {
             return null;
         }
 
+        if (objects.isRemote(fileRef)) {
+            long start = 0;
+            long length = result.sizeBytes();
+            HttpStatus status = HttpStatus.OK;
+            String rangeHeader = null;
+            if (range != null) {
+                HttpRange requested = HttpRange.parseRanges(range).getFirst();
+                start = requested.getRangeStart(result.sizeBytes());
+                long end = requested.getRangeEnd(result.sizeBytes());
+                length = end - start + 1;
+                rangeHeader = "bytes=" + start + "-" + end;
+                status = HttpStatus.PARTIAL_CONTENT;
+            }
+            final String selectedRange = rangeHeader;
+            StreamingResponseBody body = output -> {
+                try (var input = objects.open(fileRef, selectedRange)) {
+                    input.transferTo(output);
+                }
+            };
+            ResponseEntity.BodyBuilder remoteResponse = ResponseEntity.status(status)
+                    .header(HttpHeaders.ACCEPT_RANGES, "bytes")
+                    .header(HttpHeaders.CONTENT_TYPE, MediaTypeFactory.getMediaType(result.fileName())
+                            .orElse(MediaType.APPLICATION_OCTET_STREAM).toString())
+                    .header(HttpHeaders.CONTENT_DISPOSITION, disposition)
+                    .header("X-Content-Type-Options", "nosniff")
+                    .header(HttpHeaders.CONTENT_LENGTH, Long.toString(length));
+            if (rangeHeader != null) {
+                remoteResponse.header(HttpHeaders.CONTENT_RANGE,
+                        "bytes " + start + "-" + (start + length - 1) + "/" + result.sizeBytes());
+            }
+            return remoteResponse.body(body);
+        }
+
+        Path file = Path.of(fileRef);
         FileSystemResource resource = new FileSystemResource(file);
         ResourceRegion region = range != null
                 ? HttpRange.parseRanges(range).get(0).toResourceRegion(resource)
@@ -135,10 +174,20 @@ public class JobController {
     }
 
     @GetMapping("/jobs/{id}/thumb")
-    public ResponseEntity<FileSystemResource> thumb(@PathVariable String id) {
+    public ResponseEntity<?> thumb(@PathVariable String id) {
         Job.Result result = jobs.get(id).getResult();
         if (result == null || result.thumb() == null) {
             throw new Refusal(404, "not_found", "превью нет");
+        }
+        if (objects.isRemote(result.thumb())) {
+            try {
+                return ResponseEntity.ok()
+                        .header(HttpHeaders.CONTENT_TYPE, MediaType.IMAGE_JPEG_VALUE)
+                        .header(HttpHeaders.CACHE_CONTROL, "private, max-age=3600")
+                        .body(new ByteArrayResource(objects.read(result.thumb())));
+            } catch (IOException e) {
+                throw new java.io.UncheckedIOException(e);
+            }
         }
         return ResponseEntity.ok()
                 .header(HttpHeaders.CONTENT_TYPE, MediaType.IMAGE_JPEG_VALUE)

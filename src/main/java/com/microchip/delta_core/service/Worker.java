@@ -12,6 +12,9 @@ import jakarta.annotation.PreDestroy;
 import java.time.Instant;
 import java.util.Comparator;
 import java.util.Optional;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicLong;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
@@ -28,16 +31,22 @@ public class Worker {
     private final JobService jobs;
     private final Downloader downloader;
     private final StoragePaths paths;
+    private final S3ResultStore objects;
     private final MeterRegistry registry;
     private volatile Thread thread;
+    private final ExecutorService downloads = Executors.newFixedThreadPool(2,
+            Thread.ofPlatform().name("delta-download-", 0).factory());
+    private final AtomicLong reservedBytes = new AtomicLong();
+    private static final int MAX_CONCURRENT = 2;
 
     public Worker(DeltaProperties properties, JobStore store, JobService jobs, Downloader downloader,
-            StoragePaths paths, MeterRegistry registry) {
+            StoragePaths paths, S3ResultStore objects, MeterRegistry registry) {
         this.properties = properties;
         this.store = store;
         this.jobs = jobs;
         this.downloader = downloader;
         this.paths = paths;
+        this.objects = objects;
         this.registry = registry;
     }
 
@@ -69,21 +78,41 @@ public class Worker {
         if (t != null) {
             t.interrupt();
         }
+        downloads.shutdownNow();
     }
 
     private void loop() {
         while (!Thread.currentThread().isInterrupted()) {
             try {
+                if (downloads instanceof java.util.concurrent.ThreadPoolExecutor pool
+                        && pool.getActiveCount() >= MAX_CONCURRENT) {
+                    Thread.sleep(250);
+                    continue;
+                }
                 Optional<Job> next = store.nextQueued();
                 if (next.isEmpty()) {
                     Thread.sleep(1000);
                     continue;
                 }
-                if (!makeRoom()) {
-                    Thread.sleep(10_000);
+                Job job = next.get();
+                long reservation = Math.min(properties.budgetBytes() / 2,
+                        Math.max(1, job.getMaxFileBytes()) * 2);
+                if (!makeRoom(reservation)) {
+                    Thread.sleep(2_000);
                     continue;
                 }
-                run(next.get());
+                job.setState(JobState.RUNNING);
+                store.save(job);
+                reservedBytes.addAndGet(reservation);
+                downloads.execute(() -> {
+                    try {
+                        run(job);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    } finally {
+                        reservedBytes.addAndGet(-reservation);
+                    }
+                });
             } catch (InterruptedException e) {
                 return;
             } catch (RuntimeException e) {
@@ -95,10 +124,15 @@ public class Worker {
 
     private void run(Job job) throws InterruptedException {
         log.info("{} ({}, {}): {}", job.getId(), job.getMode(), job.getOwner().kind(), job.getUrl());
-        job.setState(JobState.RUNNING);
-        store.save(job);
         try {
             Job.Result result = downloader.run(job);
+            if (job.getOwner().kind() != Owner.Kind.BOT) {
+                result = objects.store(job.getId(), result);
+                job.setResult(result);
+                if (objects.isRemote(result.file())) {
+                    Dirs.delete(paths.out().resolve(job.getId()));
+                }
+            }
             job.finish(JobState.DONE, result, null, Instant.now().plus(jobs.resultTtl(job.getOwner())));
             log.info("{}: done, {} bytes", job.getId(), result.sizeBytes());
         } catch (Downloader.JobFailed e) {
@@ -121,8 +155,8 @@ public class Worker {
 
     // Nothing starts above the budget. Files saved at least once go first, then the oldest
     // ones of the page; what the bot has not collected yet is never touched.
-    private boolean makeRoom() {
-        while (paths.used() >= properties.budgetBytes()) {
+    private boolean makeRoom(long reservation) {
+        while (paths.used() + reservedBytes.get() + reservation > properties.budgetBytes()) {
             Optional<Job> victim = store.all().stream()
                     .filter(j -> j.getState() == JobState.DONE && j.getOwner().kind() != Owner.Kind.BOT)
                     .min(Comparator.comparing((Job j) -> j.getDownloads() == 0).thenComparing(Job::getFinishedAt));
@@ -132,6 +166,6 @@ public class Worker {
             log.info("{}: released early to make room", victim.get().getId());
             jobs.release(victim.get());
         }
-        return true;
+        return paths.freeBytes() - reservedBytes.get() - reservation >= properties.diskMinFreeBytes();
     }
 }

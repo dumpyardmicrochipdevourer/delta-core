@@ -204,16 +204,19 @@ class JobFlowTest {
     }
 
     @Test
-    void oneAnonymousJobAtATime() throws Exception {
+    void twoAnonymousJobsAtATime() throws Exception {
         String ip = "198.51.100." + (int) (Math.random() * 250);
-        String id = create(anonFrom(ip), "https://example.com/slow", "video", null);
+        String first = create(anonFrom(ip), "https://example.com/slow", "video", null);
+        String second = create(anonFrom(ip), "https://example.com/slow", "video", null);
 
         mvc.perform(anonFrom(ip).apply(post("/api/jobs")).contentType(MediaType.APPLICATION_JSON)
                         .content("{\"url\":\"https://example.com/ok\"}"))
                 .andExpect(status().isTooManyRequests())
                 .andExpect(jsonPath("$.code").value("busy"));
-        mvc.perform(delete("/api/jobs/" + id)).andExpect(status().isNoContent());
-        finished(id);
+        mvc.perform(delete("/api/jobs/" + first)).andExpect(status().isNoContent());
+        mvc.perform(delete("/api/jobs/" + second)).andExpect(status().isNoContent());
+        finished(first);
+        finished(second);
     }
 
     @Test

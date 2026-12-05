@@ -41,4 +41,12 @@ public class StoragePaths {
     public long used() {
         return Dirs.size(work) + Dirs.size(out);
     }
+
+    public long freeBytes() {
+        try {
+            return Files.getFileStore(work).getUsableSpace();
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
 }
