@@ -15,6 +15,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 import software.amazon.awssdk.auth.credentials.DefaultCredentialsProvider;
+import software.amazon.awssdk.core.checksums.RequestChecksumCalculation;
+import software.amazon.awssdk.core.checksums.ResponseChecksumValidation;
 import software.amazon.awssdk.core.ResponseInputStream;
 import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.regions.Region;
@@ -22,7 +24,6 @@ import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.GetObjectRequest;
 import software.amazon.awssdk.services.s3.model.GetObjectResponse;
 import software.amazon.awssdk.services.s3.model.ListObjectsV2Request;
-import software.amazon.awssdk.services.s3.model.S3Exception;
 
 /**
  * Stores public Delta results in an isolated S3 prefix. Telegram results stay on disk because
@@ -58,6 +59,9 @@ public class S3ResultStore {
                 .region(Region.of(config.region()))
                 .credentialsProvider(DefaultCredentialsProvider.create())
                 .forcePathStyle(true)
+                .serviceConfiguration(c -> c.chunkedEncodingEnabled(false))
+                .requestChecksumCalculation(RequestChecksumCalculation.WHEN_REQUIRED)
+                .responseChecksumValidation(ResponseChecksumValidation.WHEN_REQUIRED)
                 .overrideConfiguration(c -> c.apiCallTimeout(Duration.ofMinutes(2)))
                 .build();
         try {
@@ -111,7 +115,12 @@ public class S3ResultStore {
                     result.archive());
         } catch (RuntimeException e) {
             log.warn("{}: failed to place result in S3; keeping local copy", jobId, e);
-            deletePrefix(PREFIX + jobId + "/");
+            try {
+                deletePrefix(PREFIX + jobId + "/");
+            } catch (RuntimeException cleanupFailure) {
+                e.addSuppressed(cleanupFailure);
+                log.warn("{}: could not clean partial S3 upload", jobId, cleanupFailure);
+            }
             return result;
         }
     }

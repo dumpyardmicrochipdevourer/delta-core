@@ -95,8 +95,7 @@ public class Worker {
                     continue;
                 }
                 Job job = next.get();
-                long reservation = Math.min(properties.budgetBytes() / 2,
-                        Math.max(1, job.getMaxFileBytes()) * 2);
+                long reservation = Math.max(1, job.getMaxFileBytes()) * 2;
                 if (!makeRoom(reservation)) {
                     Thread.sleep(2_000);
                     continue;
