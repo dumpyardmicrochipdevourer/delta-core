@@ -10,6 +10,9 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Collection;
+import java.util.Set;
+import java.util.stream.Collectors;
 import java.util.concurrent.ConcurrentHashMap;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -149,6 +152,23 @@ public class S3ResultStore {
         String jobId = prefix.substring(PREFIX.length(), prefix.length() - 1);
         usedBytes -= jobBytes.getOrDefault(jobId, 0L);
         jobBytes.remove(jobId);
+    }
+
+    public synchronized void reconcile(Collection<Job> jobs) {
+        if (client == null) return;
+        Set<String> live = jobs.stream()
+                .filter(job -> job.getState() == com.microchip.delta_core.domain.JobState.DONE)
+                .filter(job -> job.getResult() != null && isRemote(job.getResult().file()))
+                .map(Job::getId)
+                .collect(Collectors.toSet());
+        for (String jobId : List.copyOf(jobBytes.keySet())) {
+            if (!live.contains(jobId)) {
+                deletePrefix(PREFIX + jobId + "/");
+                usedBytes -= jobBytes.getOrDefault(jobId, 0L);
+                jobBytes.remove(jobId);
+                log.info("{}: removed orphaned Delta S3 result", jobId);
+            }
+        }
     }
 
     private void deletePrefix(String prefix) {

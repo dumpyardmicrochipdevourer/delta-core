@@ -52,6 +52,7 @@ public class Worker {
 
     @PostConstruct
     void start() {
+        objects.reconcile(store.all());
         // whatever was running when the service stopped is gone with its process
         for (Job job : store.all()) {
             if (job.getState() == JobState.RUNNING) {
