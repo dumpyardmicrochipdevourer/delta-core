@@ -18,7 +18,6 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.UUID;
 import java.util.zip.ZipInputStream;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -54,10 +53,17 @@ class JobFlowTest {
         registry.add("delta.tools.collage", () -> TOOLS.resolve("media-collage.py").toString());
         registry.add("delta.anon.max-file-bytes", () -> "10000");
         registry.add("delta.anon.per-hour", () -> "3");
-        registry.add("delta.user.per-hour", () -> "1000");
-        registry.add("delta.user.max-active", () -> "3");
-        registry.add("delta.user.playlist-items", () -> "3");
+        registry.add("delta.anon.playlist-items", () -> "3");
         registry.add("delta.bot.token", () -> "bot-secret");
+    }
+
+    @Test
+    void publicLimitsIgnoreAnOldLoginToken() throws Exception {
+        mvc.perform(get("/api/limits").header("Authorization", "Bearer retired-login-token"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.maxFileBytes").value(10000))
+                .andExpect(jsonPath("$.playlistItems").value(3))
+                .andExpect(jsonPath("$.signedIn").doesNotExist());
     }
 
     @Test
@@ -86,7 +92,7 @@ class JobFlowTest {
 
     @Test
     void audioKeepsArtistAndCover() throws Exception {
-        String id = create(user(), "https://example.com/ok", "audio", null);
+        String id = create(anon(), "https://example.com/ok", "audio", null);
         String body = finished(id);
 
         assertEquals("done", JsonPath.read(body, "$.state"));
@@ -98,7 +104,7 @@ class JobFlowTest {
     @Test
     void ladderStepsDownUntilAQualityFits() throws Exception {
         Files.deleteIfExists(selectors);
-        String id = create(user(), "https://example.com/heavy", "video", "{\"quality\":1080}");
+        String id = create(anon(), "https://example.com/heavy", "video", "{\"quality\":1080}");
 
         assertEquals("done", JsonPath.read(finished(id), "$.state"));
         List<String> tried = Files.readAllLines(selectors).stream().filter(l -> l.contains("heavy") || !l.isBlank())
@@ -109,7 +115,7 @@ class JobFlowTest {
 
     @Test
     void botCheckFallsBackToTheAndroidClient() throws Exception {
-        String id = create(user(), "https://example.com/bot", "video", null);
+        String id = create(anon(), "https://example.com/bot", "video", null);
 
         assertEquals("done", JsonPath.read(finished(id), "$.state"));
     }
@@ -133,7 +139,7 @@ class JobFlowTest {
 
     @Test
     void runningJobCanBeCancelledAndShowsProgress() throws Exception {
-        String id = create(user(), "https://example.com/slow", "video", null);
+        String id = create(anon(), "https://example.com/slow", "video", null);
         await().atMost(Duration.ofSeconds(60)).until(() -> {
             String body = mvc.perform(get("/api/jobs/" + id)).andReturn().getResponse().getContentAsString();
             return JsonPath.<Integer>read(body, "$.percent") > 0 && body.contains("\"title\":\"Slow One\"");
@@ -145,7 +151,7 @@ class JobFlowTest {
 
     @Test
     void postWithoutVideoGivesItsPictures() throws Exception {
-        String id = create(user(), "https://example.com/photos", "video", null);
+        String id = create(anon(), "https://example.com/photos", "video", null);
         String body = finished(id);
 
         assertEquals("done", JsonPath.read(body, "$.state"));
@@ -163,7 +169,7 @@ class JobFlowTest {
                 .andExpect(jsonPath("$.entries.length()").value(2))
                 .andExpect(jsonPath("$.entries[1].index").value(2));
 
-        String id = JsonPath.read(mvc.perform(user(post("/api/jobs")).contentType(MediaType.APPLICATION_JSON)
+        String id = JsonPath.read(mvc.perform(anon(post("/api/jobs")).contentType(MediaType.APPLICATION_JSON)
                         .content("{\"url\":\"https://example.com/list\",\"mode\":\"video\",\"items\":[3,1]}"))
                 .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString(), "$.id");
         String body = finished(id);
@@ -175,12 +181,12 @@ class JobFlowTest {
     }
 
     @Test
-    void playlistsNeedSignInAndHaveACap() throws Exception {
-        mvc.perform(anon(post("/api/jobs")).contentType(MediaType.APPLICATION_JSON)
+    void playlistsRespectThePublicCapAndAreUnavailableToTheBot() throws Exception {
+        mvc.perform(bot(post("/api/jobs")).contentType(MediaType.APPLICATION_JSON)
                         .content("{\"url\":\"https://example.com/list\",\"items\":[1]}"))
                 .andExpect(status().isForbidden())
-                .andExpect(jsonPath("$.code").value("login_required"));
-        mvc.perform(user(post("/api/jobs")).contentType(MediaType.APPLICATION_JSON)
+                .andExpect(jsonPath("$.code").value("playlists_disabled"));
+        mvc.perform(anon(post("/api/jobs")).contentType(MediaType.APPLICATION_JSON)
                         .content("{\"url\":\"https://example.com/list\",\"items\":[1,2,3,4]}"))
                 .andExpect(status().isBadRequest());
     }
@@ -231,7 +237,7 @@ class JobFlowTest {
         mvc.perform(post("/api/jobs").header("X-Delta-Token", "nope").header("X-Delta-User", "anna")
                         .contentType(MediaType.APPLICATION_JSON).content("{\"url\":\"https://example.com/ok\"}"))
                 .andExpect(status().isUnauthorized());
-        String id = create(user(), "https://example.com/ok", "video", null);
+        String id = create(anon(), "https://example.com/ok", "video", null);
         finished(id);
         mvc.perform(get("/api/jobs/" + id).header("X-Delta-Token", "nope").header("X-Delta-User", "anna"))
                 .andExpect(status().isUnauthorized());
@@ -241,17 +247,17 @@ class JobFlowTest {
     void internalAddressesAndGarbageAreRefused() throws Exception {
         for (String url : new String[] {"http://127.0.0.1/x", "http://30.0.0.3:9090/", "http://localhost/x",
                 "file:///etc/passwd", "https://intranet/x", "not a url"}) {
-            mvc.perform(user(post("/api/jobs")).contentType(MediaType.APPLICATION_JSON)
+            mvc.perform(anon(post("/api/jobs")).contentType(MediaType.APPLICATION_JSON)
                             .content("{\"url\":\"%s\"}".formatted(url)))
                     .andExpect(status().isBadRequest());
         }
-        mvc.perform(user(post("/api/jobs")).contentType(MediaType.APPLICATION_JSON)
+        mvc.perform(anon(post("/api/jobs")).contentType(MediaType.APPLICATION_JSON)
                         .content("{\"url\":\"https://example.com/ok\",\"options\":{\"container\":\"; rm -rf\"}}"))
                 .andExpect(status().isBadRequest());
     }
 
     private String failure(String url) throws Exception {
-        String body = finished(create(user(), url, "video", null));
+        String body = finished(create(anon(), url, "video", null));
         assertEquals("failed", JsonPath.read(body, "$.state"));
         return JsonPath.read(body, "$.error.code");
     }
@@ -298,17 +304,8 @@ class JobFlowTest {
         return r -> r.header("X-Real-IP", ip);
     }
 
-    private static Who user() {
-        return JobFlowTest::user;
-    }
-
     private static MockHttpServletRequestBuilder anon(MockHttpServletRequestBuilder request) {
         return request.header("X-Real-IP", "192.0.2." + (int) (Math.random() * 250));
-    }
-
-    private static MockHttpServletRequestBuilder user(MockHttpServletRequestBuilder request) {
-        return request.with(org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors
-                .jwt().jwt(j -> j.subject(UUID.randomUUID().toString())));
     }
 
     private static MockHttpServletRequestBuilder bot(MockHttpServletRequestBuilder request) {

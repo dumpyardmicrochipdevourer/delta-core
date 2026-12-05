@@ -24,12 +24,7 @@ delta:
     max-file-bytes: ${DELTA_ANON_MAX_FILE_BYTES:536870912}
     max-active: ${DELTA_ANON_MAX_ACTIVE:1}
     per-hour: ${DELTA_ANON_PER_HOUR:6}
-    playlist-items: 0
-  user:
-    max-file-bytes: ${DELTA_USER_MAX_FILE_BYTES:1900000000}
-    max-active: ${DELTA_USER_MAX_ACTIVE:3}
-    per-hour: ${DELTA_USER_PER_HOUR:30}
-    playlist-items: ${DELTA_USER_PLAYLIST_ITEMS:25}
+    playlist-items: ${DELTA_ANON_PLAYLIST_ITEMS:0}
   bot:
     # empty disables the bot api
     token: ${DELTA_BOT_TOKEN:}

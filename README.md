@@ -21,12 +21,12 @@ saved for `DELTA_RESULT_TTL` and is removed earlier if the budget is needed.
 
 ## Who can do what
 
-| | anonymous | signed in (pathos-auth token) | bot (`X-Delta-Token`) |
-|---|---|---|---|
-| at once | 1 | 3 | 3 per user |
-| per hour, per address / account | 6 | 30 | — |
-| file | 512 MiB | 1.9 GB | 1.9 GB |
-| playlists | no | up to 25 items | no |
+| | public | bot (`X-Delta-Token`) |
+|---|---|---|
+| at once | 1 per IP | 3 per user |
+| per hour | 6 per IP | — |
+| file | 512 MiB | 1.9 GB |
+| playlists | off by default | no |
 
 Links to addresses instead of sites, to private networks and anything that is not
 http(s) are refused: yt-dlp fetches whatever it is given, and the service lives
@@ -62,7 +62,7 @@ closed list: `quality` 2160…360, `container` mp4/mkv/webm, `codec` h264/vp9/av
 
 States: `queued`, `running`, `done`, `failed`, `canceled`, `released`.
 `error.code`: `unsupported`, `unavailable`, `live`, `too_large`, `blocked`, `failed`.
-Refusals carry `code`: `busy`, `rate_limited`, `queue_full`, `login_required`, `bad_request`.
+Refusals carry `code`: `busy`, `rate_limited`, `queue_full`, `playlists_disabled`, `bad_request`.
 
 The bot sends `X-Delta-Token` and `X-Delta-User` and gets `paths` in the job:
 absolute paths of the file, thumbnail, cover, photos and collage, which it hands
@@ -82,7 +82,7 @@ over its artwork, and an album also comes as one collage.
 | `DELTA_AUTH_JWKS_URI`, `DELTA_AUTH_ISSUER` | pathos-auth on localhost | |
 | `DELTA_SELF_UPDATE` | `false` (`true` in the image) | daily `yt-dlp -U` |
 
-Limits per tier: `DELTA_ANON_*`, `DELTA_USER_*`, `DELTA_BOT_*`, see `application.yaml`.
+Public and bot limits: `DELTA_ANON_*` and `DELTA_BOT_*`, see `application.yaml`.
 
 ## Run
 

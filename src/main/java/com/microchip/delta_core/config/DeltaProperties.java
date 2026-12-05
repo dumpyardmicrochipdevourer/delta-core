@@ -13,7 +13,6 @@ public record DeltaProperties(
         @DefaultValue("90m") Duration jobTimeout,
         @DefaultValue("40") int maxQueue,
         @DefaultValue Tier anon,
-        @DefaultValue Tier user,
         @DefaultValue Bot bot,
         @DefaultValue Tools tools,
         @DefaultValue Auth auth) {

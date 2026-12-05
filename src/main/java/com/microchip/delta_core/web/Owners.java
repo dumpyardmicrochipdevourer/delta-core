@@ -6,7 +6,6 @@ import com.microchip.delta_core.service.Refusal;
 import jakarta.servlet.http.HttpServletRequest;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
-import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Component;
 
 @Component
@@ -21,16 +20,13 @@ public class Owners {
         this.botToken = properties.bot().token();
     }
 
-    public Owner of(HttpServletRequest request, Jwt jwt) {
+    public Owner of(HttpServletRequest request) {
         if (isBot(request)) {
             String user = request.getHeader(BOT_USER);
             if (user == null || !user.matches("^[A-Za-z0-9_-]{1,32}$")) {
                 throw new Refusal(400, "bad_user", "имя должно быть [A-Za-z0-9_-], 1-32 символа");
             }
             return new Owner(Owner.Kind.BOT, user);
-        }
-        if (jwt != null) {
-            return new Owner(Owner.Kind.USER, jwt.getSubject());
         }
         // the service is only reachable through the gateway, which sets X-Real-IP
         String ip = request.getHeader("X-Real-IP");

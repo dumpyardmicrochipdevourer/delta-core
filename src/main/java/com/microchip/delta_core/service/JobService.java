@@ -40,8 +40,7 @@ public class JobService {
 
     public Tier tier(Owner owner) {
         return switch (owner.kind()) {
-            case ANON -> tier(properties.anon());
-            case USER -> tier(properties.user());
+            case ANON, USER -> tier(properties.anon());
             case BOT -> new Tier(properties.bot().maxFileBytes(), properties.bot().maxActive(), Integer.MAX_VALUE, 0);
         };
     }
@@ -57,7 +56,7 @@ public class JobService {
 
         if (items != null && !items.isEmpty()) {
             if (tier.playlistItems() == 0) {
-                throw new Refusal(403, "login_required", "плейлисты доступны после входа");
+                throw new Refusal(403, "playlists_disabled", "скачивание плейлистов недоступно");
             }
             if (items.size() > tier.playlistItems() || items.stream().anyMatch(i -> i == null || i < 1 || i > 5000)) {
                 throw new Refusal(400, "too_many", "не больше " + tier.playlistItems() + " видео за раз");

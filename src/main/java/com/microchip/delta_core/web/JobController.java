@@ -30,8 +30,6 @@ import org.springframework.http.MediaTypeFactory;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
-import org.springframework.security.core.annotation.AuthenticationPrincipal;
-import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -53,7 +51,7 @@ public class JobController {
     public record ProbeRequest(String url) {
     }
 
-    public record LimitsView(boolean signedIn, long maxFileBytes, int playlistItems) {
+    public record LimitsView(long maxFileBytes, int playlistItems) {
     }
 
     private final JobService jobs;
@@ -67,10 +65,10 @@ public class JobController {
     }
 
     @GetMapping("/limits")
-    public LimitsView limits(HttpServletRequest request, @AuthenticationPrincipal Jwt jwt) {
-        Owner owner = owners.of(request, jwt);
+    public LimitsView limits(HttpServletRequest request) {
+        Owner owner = owners.of(request);
         JobService.Tier tier = jobs.tier(owner);
-        return new LimitsView(owner.kind() != Owner.Kind.ANON, tier.maxFileBytes(), tier.playlistItems());
+        return new LimitsView(tier.maxFileBytes(), tier.playlistItems());
     }
 
     @PostMapping("/probe")
@@ -80,9 +78,8 @@ public class JobController {
 
     @PostMapping("/jobs")
     @ResponseStatus(HttpStatus.CREATED)
-    public JobView create(HttpServletRequest request, @AuthenticationPrincipal Jwt jwt,
-            @RequestBody CreateJobRequest body) {
-        Job job = jobs.create(owners.of(request, jwt), body.url(), mode(body.mode()), body.options(), body.items());
+    public JobView create(HttpServletRequest request, @RequestBody CreateJobRequest body) {
+        Job job = jobs.create(owners.of(request), body.url(), mode(body.mode()), body.options(), body.items());
         return JobView.of(job, jobs.position(job), owners.isBot(request));
     }
 

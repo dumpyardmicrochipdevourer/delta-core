@@ -12,22 +12,27 @@ import org.springframework.security.oauth2.jwt.JwtValidators;
 import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationConverter;
 import org.springframework.security.oauth2.server.resource.authentication.JwtGrantedAuthoritiesConverter;
+import org.springframework.security.oauth2.server.resource.web.DefaultBearerTokenResolver;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.HttpStatusEntryPoint;
 
-// Nobody has to sign in. A token of pathos-auth, when there is one, only decides which
-// limits apply; a broken token is still refused rather than quietly treated as anonymous.
-// The one thing that needs a role is reading the feedback: that is for ADMIN.
+// Only the feedback inbox uses Pathos accounts.
 @Configuration
 public class SecurityConfig {
 
     @Bean
     SecurityFilterChain filterChain(HttpSecurity http) throws Exception {
+        DefaultBearerTokenResolver bearer = new DefaultBearerTokenResolver();
         return http
                 .csrf(AbstractHttpConfigurer::disable)
                 .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .exceptionHandling(e -> e.authenticationEntryPoint(new HttpStatusEntryPoint(HttpStatus.UNAUTHORIZED)))
-                .oauth2ResourceServer(o -> o.jwt(j -> j.jwtAuthenticationConverter(jwtAuthenticationConverter())))
+                .oauth2ResourceServer(o -> o.bearerTokenResolver(request -> {
+                    String path = request.getRequestURI().substring(request.getContextPath().length());
+                    boolean inbox = (path.equals("/api/feedback") && !request.getMethod().equals("POST"))
+                            || path.startsWith("/api/feedback/");
+                    return inbox ? bearer.resolve(request) : null;
+                }).jwt(j -> j.jwtAuthenticationConverter(jwtAuthenticationConverter())))
                 .authorizeHttpRequests(a -> a
                         .requestMatchers(HttpMethod.POST, "/api/feedback").permitAll()
                         .requestMatchers("/api/feedback/**").hasRole("ADMIN")
