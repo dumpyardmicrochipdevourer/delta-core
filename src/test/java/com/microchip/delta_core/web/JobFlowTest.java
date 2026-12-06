@@ -7,6 +7,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.asyncDispatch;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.request;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -79,7 +81,9 @@ class JobFlowTest {
         assertTrue((boolean) JsonPath.read(body, "$.thumb"));
         assertFalse(body.contains("\"paths\""), "paths are for the bot only");
 
-        MvcResult file = mvc.perform(get("/api/jobs/" + id + "/file")).andExpect(status().isOk()).andReturn();
+        MvcResult pendingFile = mvc.perform(get("/api/jobs/" + id + "/file"))
+                .andExpect(request().asyncStarted()).andReturn();
+        MvcResult file = mvc.perform(asyncDispatch(pendingFile)).andExpect(status().isOk()).andReturn();
         assertEquals("video-bytes", file.getResponse().getContentAsString());
         assertTrue(file.getResponse().getHeader("Content-Disposition").contains("Real%20Title.mp4"));
         mvc.perform(get("/api/jobs/" + id + "/thumb")).andExpect(status().isOk());
@@ -284,7 +288,9 @@ class JobFlowTest {
     }
 
     private List<String> zipNames(String id) throws Exception {
-        byte[] bytes = mvc.perform(get("/api/jobs/" + id + "/file")).andExpect(status().isOk())
+        MvcResult pendingFile = mvc.perform(get("/api/jobs/" + id + "/file"))
+                .andExpect(request().asyncStarted()).andReturn();
+        byte[] bytes = mvc.perform(asyncDispatch(pendingFile)).andExpect(status().isOk())
                 .andReturn().getResponse().getContentAsByteArray();
         List<String> names = new ArrayList<>();
         try (ZipInputStream zip = new ZipInputStream(new ByteArrayInputStream(bytes))) {

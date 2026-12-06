@@ -8,7 +8,6 @@ import com.microchip.delta_core.service.JobService;
 import com.microchip.delta_core.service.ProbeService;
 import com.microchip.delta_core.service.Refusal;
 import jakarta.servlet.http.HttpServletRequest;
-import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -19,9 +18,7 @@ import java.util.Map;
 import java.util.zip.Deflater;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
-import org.springframework.core.io.FileSystemResource;
 import org.springframework.core.io.ByteArrayResource;
-import org.springframework.core.io.support.ResourceRegion;
 import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpRange;
@@ -33,6 +30,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody;
 import com.microchip.delta_core.service.S3ResultStore;
+import org.springframework.core.io.FileSystemResource;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -101,9 +99,8 @@ public class JobController {
     }
 
     @GetMapping("/jobs/{id}/file")
-    public ResponseEntity<?> file(@PathVariable String id,
-            @RequestHeader(value = HttpHeaders.RANGE, required = false) String range,
-            HttpServletResponse response) throws IOException {
+    public ResponseEntity<StreamingResponseBody> file(@PathVariable String id,
+            @RequestHeader(value = HttpHeaders.RANGE, required = false) String range) {
         Job job = jobs.get(id);
         String fileRef = jobs.file(job);
         Job.Result result = job.getResult();
@@ -112,9 +109,8 @@ public class JobController {
 
         if (result.archive()) {
             // zipped on the way out: a copy on disk would not fit into the budget next to the files
-            response.setContentType("application/zip");
-            response.setHeader(HttpHeaders.CONTENT_DISPOSITION, disposition);
-            try (ZipOutputStream zip = new ZipOutputStream(response.getOutputStream())) {
+            StreamingResponseBody body = output -> {
+                ZipOutputStream zip = new ZipOutputStream(output);
                 zip.setLevel(Deflater.NO_COMPRESSION);
                 for (String name : result.files()) {
                     Path p = Path.of(name);
@@ -122,55 +118,67 @@ public class JobController {
                     Files.copy(p, zip);
                     zip.closeEntry();
                 }
-            }
-            return null;
-        }
-
-        if (objects.isRemote(fileRef)) {
-            long start = 0;
-            long length = result.sizeBytes();
-            HttpStatus status = HttpStatus.OK;
-            String rangeHeader = null;
-            if (range != null) {
-                HttpRange requested = HttpRange.parseRanges(range).getFirst();
-                start = requested.getRangeStart(result.sizeBytes());
-                long end = requested.getRangeEnd(result.sizeBytes());
-                length = end - start + 1;
-                rangeHeader = "bytes=" + start + "-" + end;
-                status = HttpStatus.PARTIAL_CONTENT;
-            }
-            final String selectedRange = rangeHeader;
-            StreamingResponseBody body = output -> {
-                try (var input = objects.open(fileRef, selectedRange)) {
-                    input.transferTo(output);
-                }
+                zip.finish();
+                zip.flush();
             };
-            ResponseEntity.BodyBuilder remoteResponse = ResponseEntity.status(status)
-                    .header(HttpHeaders.ACCEPT_RANGES, "bytes")
-                    .header(HttpHeaders.CONTENT_TYPE, MediaTypeFactory.getMediaType(result.fileName())
-                            .orElse(MediaType.APPLICATION_OCTET_STREAM).toString())
+            return ResponseEntity.ok()
+                    .header(HttpHeaders.CONTENT_TYPE, "application/zip")
                     .header(HttpHeaders.CONTENT_DISPOSITION, disposition)
                     .header("X-Content-Type-Options", "nosniff")
-                    .header(HttpHeaders.CONTENT_LENGTH, Long.toString(length));
-            if (rangeHeader != null) {
-                remoteResponse.header(HttpHeaders.CONTENT_RANGE,
-                        "bytes " + start + "-" + (start + length - 1) + "/" + result.sizeBytes());
-            }
-            return remoteResponse.body(body);
+                    .body(body);
         }
 
-        Path file = Path.of(fileRef);
-        FileSystemResource resource = new FileSystemResource(file);
-        ResourceRegion region = range != null
-                ? HttpRange.parseRanges(range).get(0).toResourceRegion(resource)
-                : new ResourceRegion(resource, 0, result.sizeBytes());
-        return ResponseEntity.status(range != null ? HttpStatus.PARTIAL_CONTENT : HttpStatus.OK)
+        long start = 0;
+        long length = result.sizeBytes();
+        long end = length - 1;
+        HttpStatus status = HttpStatus.OK;
+        String s3Range = null;
+        if (range != null) {
+            HttpRange requested = HttpRange.parseRanges(range).getFirst();
+            start = requested.getRangeStart(result.sizeBytes());
+            end = requested.getRangeEnd(result.sizeBytes());
+            length = end - start + 1;
+            s3Range = "bytes=" + start + "-" + end;
+            status = HttpStatus.PARTIAL_CONTENT;
+        }
+        final long offset = start;
+        final long bytesToCopy = length;
+        final String selectedRange = s3Range;
+        StreamingResponseBody body = output -> {
+            if (objects.isRemote(fileRef)) {
+                try (var input = objects.open(fileRef, selectedRange)) {
+                    copyExactly(input, output, bytesToCopy);
+                }
+            } else {
+                try (var input = Files.newInputStream(Path.of(fileRef))) {
+                    input.skipNBytes(offset);
+                    copyExactly(input, output, bytesToCopy);
+                }
+            }
+        };
+        ResponseEntity.BodyBuilder response = ResponseEntity.status(status)
                 .header(HttpHeaders.ACCEPT_RANGES, "bytes")
-                .header(HttpHeaders.CONTENT_TYPE, MediaTypeFactory.getMediaType(resource)
+                .header(HttpHeaders.CONTENT_TYPE, MediaTypeFactory.getMediaType(result.fileName())
                         .orElse(MediaType.APPLICATION_OCTET_STREAM).toString())
                 .header(HttpHeaders.CONTENT_DISPOSITION, disposition)
                 .header("X-Content-Type-Options", "nosniff")
-                .body(region);
+                .header(HttpHeaders.CONTENT_LENGTH, Long.toString(length));
+        if (range != null) {
+            response.header(HttpHeaders.CONTENT_RANGE,
+                    "bytes " + offset + "-" + end + "/" + result.sizeBytes());
+        }
+        return response.body(body);
+    }
+
+    private static void copyExactly(java.io.InputStream input, java.io.OutputStream output, long remaining)
+            throws IOException {
+        byte[] buffer = new byte[64 * 1024];
+        while (remaining > 0) {
+            int read = input.read(buffer, 0, (int) Math.min(buffer.length, remaining));
+            if (read < 0) throw new IOException("result ended before the requested byte range");
+            output.write(buffer, 0, read);
+            remaining -= read;
+        }
     }
 
     @GetMapping("/jobs/{id}/thumb")
